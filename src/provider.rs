@@ -27,7 +27,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::config::McpServerConfig;
 use crate::config::McpTransport;
@@ -892,6 +892,7 @@ fn parse_anthropic_sse(resp: reqwest::Response) -> impl futures_util::Stream<Ite
 #[derive(Debug, Clone, Copy)]
 pub enum CliFlavor {
     Claude,
+    Qwen,
 }
 
 pub struct CliProvider {
@@ -937,9 +938,9 @@ impl Provider for CliProvider {
         let mcp_servers = req.mcp_servers;
 
         Ok(Box::pin(async_stream::try_stream! {
-            // Claude Code receives only this request's enabled MCP servers.
-            // The owner-only temporary file is deleted when the stream ends,
-            // so GnomeAI does not mutate ~/.claude or inherit unrelated MCPs.
+            // Account-backed CLIs receive only this request's enabled MCP
+            // servers. The owner-only temporary file is deleted when the
+            // stream ends, so GnomeAI does not inherit unrelated MCPs.
             let mcp_config = TemporaryMcpConfig::create(&mcp_servers)?;
             let (program, args) = cli_command(
                 flavor,
@@ -963,6 +964,100 @@ impl Provider for CliProvider {
             stdin.write_all(prompt.as_bytes()).await?;
             stdin.shutdown().await?;
             drop(stdin);
+
+            if matches!(flavor, CliFlavor::Qwen) {
+                let stderr = child.stderr.take().map(|stderr| {
+                    tokio::spawn(async move {
+                        let mut text = String::new();
+                        BufReader::new(stderr).read_to_string(&mut text).await?;
+                        Ok::<_, std::io::Error>(text)
+                    })
+                });
+                let stdout = child.stdout.take().context("cannot open Qwen Code stdout")?;
+                let mut lines = BufReader::new(stdout).lines();
+                let mut usage = Usage::default();
+                let mut emitted_text = false;
+                while let Some(line) = lines.next_line().await? {
+                    let Ok(event) = serde_json::from_str::<Value>(line.trim()) else {
+                        continue;
+                    };
+                    match event["type"].as_str().unwrap_or_default() {
+                        "assistant" => {
+                            let message = &event["message"];
+                            usage.input_tokens = message["usage"]["input_tokens"]
+                                .as_i64()
+                                .unwrap_or(usage.input_tokens);
+                            usage.output_tokens = message["usage"]["output_tokens"]
+                                .as_i64()
+                                .unwrap_or(usage.output_tokens);
+                            if let Some(content) = message["content"].as_array() {
+                                for part in content {
+                                    match part["type"].as_str().unwrap_or_default() {
+                                        "text" => {
+                                            if let Some(text) = part["text"]
+                                                .as_str()
+                                                .filter(|text| !text.is_empty())
+                                            {
+                                                emitted_text = true;
+                                                yield Delta::Text(text.to_string());
+                                            }
+                                        }
+                                        "thinking" => {
+                                            if let Some(text) = part["thinking"]
+                                                .as_str()
+                                                .filter(|text| !text.is_empty())
+                                            {
+                                                yield Delta::Reasoning(text.to_string());
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        "result" => {
+                            if event["is_error"].as_bool().unwrap_or(false) {
+                                let message = event["result"]
+                                    .as_str()
+                                    .or_else(|| event["error"].as_str())
+                                    .unwrap_or("Qwen Code returned an error");
+                                Err(anyhow::anyhow!("Qwen Code error: {message}"))?;
+                            }
+                            if !emitted_text
+                                && let Some(text) =
+                                    event["result"].as_str().filter(|text| !text.is_empty())
+                            {
+                                emitted_text = true;
+                                yield Delta::Text(text.to_string());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
+                let status = child.wait().await?;
+                let stderr = match stderr {
+                    Some(task) => task.await.unwrap_or_else(|error| {
+                        Err(std::io::Error::other(format!(
+                            "Qwen Code stderr reader failed: {error}"
+                        )))
+                    })?,
+                    None => String::new(),
+                };
+                if !status.success() {
+                    Err(anyhow::anyhow!(
+                        "{} exited with {}: {}",
+                        program.display(),
+                        status,
+                        stderr.trim().chars().take(1000).collect::<String>()
+                    ))?;
+                }
+                yield Delta::Done {
+                    reason: StopReason::Stop,
+                    usage,
+                };
+                return;
+            }
 
             let output = child.wait_with_output().await?;
             if !output.status.success() {
@@ -1031,6 +1126,36 @@ fn cli_command(
             }
             (claude_executable(), args)
         }
+        CliFlavor::Qwen => {
+            let mut args = vec![
+                "-p".to_string(),
+                "--output-format".to_string(),
+                "stream-json".to_string(),
+                "--no-session-persistence".to_string(),
+            ];
+            match sandbox {
+                SandboxMode::ReadOnly | SandboxMode::IsolatedWorkspaceWrite => {
+                    args.extend(["--permission-mode".to_string(), "default".to_string()]);
+                }
+                SandboxMode::Normal | SandboxMode::FullAccess => {
+                    args.push("--dangerously-skip-permissions".to_string());
+                }
+            }
+            if model != "default" {
+                args.extend(["--model".to_string(), model.to_string()]);
+            }
+            if let Some(effort) = reasoning_effort {
+                args.extend(["--reasoning-effort".to_string(), effort.to_string()]);
+            }
+            if let Some(path) = mcp_config {
+                args.extend([
+                    "--mcp-config".to_string(),
+                    path.display().to_string(),
+                    "--strict-mcp-config".to_string(),
+                ]);
+            }
+            (qwen_executable(), args)
+        }
     }
 }
 
@@ -1062,7 +1187,7 @@ impl TemporaryMcpConfig {
         }
 
         let path = std::env::temp_dir().join(format!(
-            "gnomeai-claude-mcp-{}.json",
+            "gnomeai-cli-mcp-{}.json",
             uuid::Uuid::new_v4().simple()
         ));
         let file = OpenOptions::new()
@@ -1072,7 +1197,7 @@ impl TemporaryMcpConfig {
             .open(&path)
             .with_context(|| {
                 format!(
-                    "cannot create private Claude MCP config `{}`",
+                    "cannot create private provider CLI MCP config `{}`",
                     path.display()
                 )
             })?;
@@ -1083,7 +1208,7 @@ impl TemporaryMcpConfig {
             }),
         ) {
             let _ = fs::remove_file(&path);
-            return Err(error).context("cannot serialize Claude MCP config");
+            return Err(error).context("cannot serialize provider CLI MCP config");
         }
         Ok(Some(Self { path }))
     }
@@ -1193,6 +1318,150 @@ pub async fn login_with_claude() -> Result<()> {
     Ok(())
 }
 
+/// Resolve the official Qwen Code executable for launch from a desktop
+/// session whose PATH may not include the user's local bin directory.
+pub fn qwen_executable() -> PathBuf {
+    if let Some(path) = std::env::var_os("GNOMEF_QWEN_BIN").filter(|value| !value.is_empty()) {
+        return PathBuf::from(path);
+    }
+    if let Some(path) = executable_in_path("qwen") {
+        return path;
+    }
+
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let npm_prefix = std::env::var_os("NPM_CONFIG_PREFIX").map(PathBuf::from);
+    for candidate in qwen_user_candidates(home.as_deref(), npm_prefix.as_deref()) {
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    if let Some(home) = home
+        && let Ok(entries) = fs::read_dir(home.join(".qwen/bin/qwen"))
+    {
+        let mut versions = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("qwen-"))
+            })
+            .collect::<Vec<_>>();
+        versions.sort();
+        if let Some(path) = versions.pop() {
+            return path;
+        }
+    }
+    PathBuf::from("qwen")
+}
+
+fn qwen_user_candidates(home: Option<&Path>, npm_prefix: Option<&Path>) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(home) = home {
+        candidates.extend([
+            home.join(".local/bin/qwen"),
+            home.join(".qwen/bin/qwen/qwen"),
+            home.join(".npm-global/bin/qwen"),
+            home.join(".npm/bin/qwen"),
+        ]);
+    }
+    if let Some(prefix) = npm_prefix {
+        candidates.push(prefix.join("bin/qwen"));
+    }
+    candidates.extend([
+        PathBuf::from("/usr/local/bin/qwen"),
+        PathBuf::from("/usr/bin/qwen"),
+    ]);
+    candidates
+}
+
+/// Query the models included in the authenticated Qwen Code subscription.
+/// GnomeAI never reads the credentials file or stores the OAuth session.
+pub async fn list_qwen_models() -> Result<Vec<String>> {
+    let program = qwen_executable();
+    let output = tokio::process::Command::new(&program)
+        .arg("--list-models")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .with_context(|| cli_install_hint(CliFlavor::Qwen, &program))?;
+    if !output.status.success() {
+        bail!(
+            "`{} --list-models` exited with {}: {}",
+            program.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+                .trim()
+                .chars()
+                .take(1000)
+                .collect::<String>()
+        );
+    }
+    Ok(parse_qwen_models(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn parse_qwen_models(output: &str) -> Vec<String> {
+    let mut models = Vec::new();
+    for line in output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if line == "MODEL" || line.starts_with("Warning:") {
+            continue;
+        }
+        let model = line
+            .strip_suffix(')')
+            .and_then(|line| line.rsplit_once(" (").map(|(name, _)| name.trim()))
+            .filter(|name| !name.is_empty())
+            .unwrap_or(line);
+        models.push(model.to_string());
+    }
+    models.sort();
+    models.dedup();
+    models
+}
+
+/// Run the vendor-owned Qwen Code authentication flow. The Qwen CLI owns the
+/// OAuth token and refresh cycle; GnomeAI only verifies that a usable
+/// subscription model is visible afterwards.
+pub async fn login_with_qwen() -> Result<()> {
+    if list_qwen_models()
+        .await
+        .is_ok_and(|models| !models.is_empty())
+    {
+        return Ok(());
+    }
+
+    let program = qwen_executable();
+    println!(
+        "\nGnomeAI-RS paused its UI for the official Qwen Code login flow.\n\
+         In the Qwen prompt, run `/auth`, complete sign-in, then run `/quit`.\n"
+    );
+    let status = tokio::process::Command::new(&program)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .await
+        .with_context(|| cli_install_hint(CliFlavor::Qwen, &program))?;
+    if !status.success() {
+        bail!("`{}` exited with {status}", program.display());
+    }
+    if list_qwen_models()
+        .await
+        .is_ok_and(|models| !models.is_empty())
+    {
+        return Ok(());
+    }
+    bail!(
+        "Qwen Code exited, but no authenticated subscription models are available; \
+         run `qwen` and use `/auth`, then try again"
+    )
+}
+
 fn cli_prompt(messages: &[Message]) -> String {
     let mut prompt = String::from(
         "You are being invoked by GnomeAI-RS as its account-authenticated coding provider. \
@@ -1250,6 +1519,11 @@ fn cli_install_hint(flavor: CliFlavor, program: &Path) -> String {
         CliFlavor::Claude => format!(
             "cannot start `{}`; install the official `claude-code` package, or set \
              GNOMEF_CLAUDE_BIN to the Claude Code executable",
+            program.display()
+        ),
+        CliFlavor::Qwen => format!(
+            "cannot start `{}`; install Qwen Code from qwenlm/qwen-code, or set \
+             GNOMEF_QWEN_BIN to the Qwen Code executable",
             program.display()
         ),
     }
@@ -1639,6 +1913,45 @@ mod tests {
     }
 
     #[test]
+    fn qwen_cli_uses_stream_json_and_the_subscription_model() {
+        let (program, qwen) = cli_command(
+            CliFlavor::Qwen,
+            Path::new("/tmp/project"),
+            SandboxMode::Normal,
+            "Qwen4-Max",
+            Some("high"),
+            None,
+        );
+
+        assert!(program.ends_with("qwen"));
+        assert!(
+            qwen.windows(2)
+                .any(|args| args == ["--output-format", "stream-json"])
+        );
+        assert!(qwen.windows(2).any(|args| args == ["--model", "Qwen4-Max"]));
+        assert!(
+            qwen.windows(2)
+                .any(|args| args == ["--reasoning-effort", "high"])
+        );
+        assert!(
+            qwen.iter()
+                .any(|arg| arg == "--dangerously-skip-permissions")
+        );
+    }
+
+    #[test]
+    fn qwen_model_list_uses_public_names() {
+        let models = parse_qwen_models(
+            "MODEL\n\
+             Qwen4-Max (qwen-subscription/qwen4-max)\n\
+             Qwen3.8-Max (qwen-subscription/qwen3.8-max)\n\
+             Qwen3.8-Flash (qwen-subscription/qwen3.8-flash)\n",
+        );
+
+        assert_eq!(models, vec!["Qwen3.8-Flash", "Qwen3.8-Max", "Qwen4-Max"]);
+    }
+
+    #[test]
     fn claude_cli_receives_only_the_explicit_temporary_mcp_config() {
         let path = Path::new("/tmp/gnomeai-test-mcp.json");
         let (_, claude) = cli_command(
@@ -1895,6 +2208,42 @@ mod http_tests {
             error.contains("Incorrect API key"),
             "missing body in: {error}"
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an authenticated Qwen Code subscription"]
+    async fn qwen_code_live_smoke() {
+        login_with_qwen().await.unwrap();
+        let provider = CliProvider::new(
+            "Qwen Code Subscription",
+            CliFlavor::Qwen,
+            std::env::current_dir().unwrap(),
+            SandboxMode::ReadOnly,
+        );
+        let mut stream = provider
+            .stream(Request {
+                model: "Qwen4-Max".into(),
+                reasoning_effort: None,
+                messages: vec![Message::User {
+                    content: "Reply with exactly QWEN_CODE_PROVIDER_OK".into(),
+                }],
+                tools: Vec::new(),
+                max_tokens: 64,
+                delegated_tools: Vec::new(),
+                delegated_tool_executor: None,
+                mcp_servers: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let mut text = String::new();
+        while let Some(delta) = stream.next().await {
+            match delta.unwrap() {
+                Delta::Text(chunk) => text.push_str(&chunk),
+                Delta::Done { .. } => break,
+                Delta::Reasoning(_) | Delta::ToolCall(_) => {}
+            }
+        }
+        assert!(text.contains("QWEN_CODE_PROVIDER_OK"), "{text}");
     }
 
     #[tokio::test]

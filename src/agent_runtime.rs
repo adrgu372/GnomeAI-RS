@@ -817,6 +817,7 @@ async fn handle_idle_op(
                     .await
                 }
                 "anthropic-account" => crate::provider::login_with_claude().await,
+                "qwen-code" => crate::provider::login_with_qwen().await,
                 _ => Err(anyhow::anyhow!(
                     "account login is not configured for `{provider_id}`"
                 )),
@@ -1517,6 +1518,7 @@ async fn set_provider(
         preset(&core.provider_selection.provider_id).map(|provider| provider.protocol),
         Some(provider_catalog::WireProtocol::CodexAppServer)
             | Some(provider_catalog::WireProtocol::ClaudeCli)
+            | Some(provider_catalog::WireProtocol::QwenCli)
     ) {
         notice(
             events,
@@ -2358,6 +2360,11 @@ async fn run_doctor(core: &Core) -> String {
             &mut lines,
             firecrawl::command_in_path("claude"),
             "`claude` CLI present in PATH".into(),
+        ),
+        "qwen-cli" => check(
+            &mut lines,
+            firecrawl::command_in_path("qwen") || crate::provider::qwen_executable().is_file(),
+            "`qwen` CLI present".into(),
         ),
         other => lines.push(format!(
             "· unknown protocol `{other}` — skipped connectivity"

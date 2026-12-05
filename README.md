@@ -353,7 +353,8 @@ The built-in catalog includes:
 
 - OpenAI API and OpenAI account (Codex);
 - Anthropic API and Anthropic account (Claude Code);
-- Z.ai Coding Plan, DeepSeek, Moonshot/Kimi, Qwen, xAI/Grok, Mistral and Gemini;
+- Qwen Code subscription through the official `qwen` CLI;
+- Z.ai Coding Plan, DeepSeek, Moonshot/Kimi, Qwen API, xAI/Grok, Mistral and Gemini;
 - Groq, OpenRouter, Together, Fireworks and Perplexity;
 - Cerebras, NVIDIA NIM, SambaNova and Cohere;
 - custom/local OpenAI-compatible endpoints.
@@ -377,13 +378,14 @@ API keys are saved in an owner-only settings file and restored when the same
 provider is selected later. OpenAI Account authentication is owned by the
 bundled Codex app-server and Anthropic Account authentication by the official
 Claude Code runtime; GnomeAI reuses their valid sessions until the provider
-reports that login has changed or expired. Both account providers expose model
-selection rather than forcing every conversation to use `default`.
+reports that login has changed or expired. Qwen Code subscription authentication
+and token refresh remain owned by the official `qwen` CLI. Account providers
+expose model selection rather than forcing every conversation to use `default`.
 
 The same provider selection is available to allowed WhatsApp chats and to the
 paired phone. Account providers run through their vendor runtimes on the main
-PC, so no OpenAI or Anthropic credentials are copied to WhatsApp, to a
-lightweight node or to the phone.
+PC, so no OpenAI, Anthropic or Qwen subscription credentials are copied to
+WhatsApp, to a lightweight node or to the phone.
 
 ## Attachments, documents and vision
 

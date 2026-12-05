@@ -22,6 +22,7 @@ Optional provider integrations:
 
 - OpenAI account login uses the bundled official Codex sidecar;
 - Anthropic account login uses the official Claude Code executable;
+- Qwen Code subscription login and token refresh use the official `qwen` CLI;
 - graphical desktop navigation prefers AT-SPI semantic controls through the
   packaged `gnomeai-desktop` helper, so most clicks and text entry need no
   screenshot or coordinates and survive window resizing; xdotool plus visual

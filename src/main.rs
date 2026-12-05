@@ -788,6 +788,7 @@ async fn api_get_providers(State(state): State<AppState>) -> Json<Value> {
                     WireProtocol::Anthropic => "anthropic",
                     WireProtocol::CodexAppServer => "codex",
                     WireProtocol::ClaudeCli => "claude-cli",
+                    WireProtocol::QwenCli => "qwen-cli",
                 },
                 "base_url": provider.base_url,
                 "default_model": provider.default_model,
@@ -2153,7 +2154,10 @@ async fn api_whatsapp_inbound(
 }
 
 fn account_provider_supports_whatsapp(cfg: &AppConfig) -> bool {
-    matches!(cfg.provider_protocol.as_str(), "codex" | "claude-cli")
+    matches!(
+        cfg.provider_protocol.as_str(),
+        "codex" | "claude-cli" | "qwen-cli"
+    )
 }
 
 fn whatsapp_account_sandbox(cfg: &AppConfig) -> crate::sandbox::SandboxMode {
@@ -2806,6 +2810,9 @@ mod web_security_tests {
         assert!(account_provider_supports_whatsapp(&config));
 
         config.provider_protocol = "claude-cli".into();
+        assert!(account_provider_supports_whatsapp(&config));
+
+        config.provider_protocol = "qwen-cli".into();
         assert!(account_provider_supports_whatsapp(&config));
 
         config.provider_protocol = "openai".into();

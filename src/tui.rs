@@ -220,6 +220,7 @@ impl Drop for PrivilegeDialog {
 enum AccountLogin {
     Codex,
     ClaudeCode,
+    QwenCode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -546,6 +547,7 @@ async fn run_account_login(flow: AccountLogin) -> Result<()> {
             crate::codex_app_server::login_with_chatgpt().await
         }
         AccountLogin::ClaudeCode => crate::provider::login_with_claude().await,
+        AccountLogin::QwenCode => crate::provider::login_with_qwen().await,
     }
 }
 
@@ -1267,6 +1269,7 @@ async fn handle_provider_key(app: &mut App, key: KeyEvent, ops: &mpsc::Sender<Op
                         let flow = match selected.id {
                             "openai-account" => AccountLogin::Codex,
                             "anthropic-account" => AccountLogin::ClaudeCode,
+                            "qwen-code" => AccountLogin::QwenCode,
                             _ => {
                                 dialog.error = Some("account login is not configured".to_string());
                                 return UiAction::None;

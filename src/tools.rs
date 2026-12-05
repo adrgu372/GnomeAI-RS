@@ -1444,6 +1444,7 @@ fn resolve_agent_provider(
         WireProtocol::OpenAi => "openai",
         WireProtocol::CodexAppServer => "codex",
         WireProtocol::ClaudeCli => "claude-cli",
+        WireProtocol::QwenCli => "qwen-cli",
     }
     .into();
     if provider_id != "custom" || parent_cfg.provider_id != "custom" {

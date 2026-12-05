@@ -342,7 +342,7 @@ impl AppConfig {
         self.provider_protocol = self.provider_protocol.trim().to_lowercase();
         if !matches!(
             self.provider_protocol.as_str(),
-            "openai" | "anthropic" | "codex" | "claude-cli"
+            "openai" | "anthropic" | "codex" | "claude-cli" | "qwen-cli"
         ) {
             self.provider_protocol = "openai".into();
         }

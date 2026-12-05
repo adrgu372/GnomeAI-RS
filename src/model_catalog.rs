@@ -41,7 +41,7 @@ fn models_dev_provider_id(preset_id: &str) -> Option<&str> {
         "anthropic" | "anthropic-account" => "anthropic",
         "zai-coding" => "zai-coding-plan",
         "moonshot" => "moonshotai",
-        "qwen" => "alibaba",
+        "qwen" | "qwen-code" => "alibaba",
         "gemini" => "google",
         "together" => "togetherai",
         "fireworks" => "fireworks-ai",
@@ -82,11 +82,16 @@ fn snapshot() -> Option<&'static Snapshot> {
 fn limits_for(preset_id: &str, model: &str) -> Option<ModelLimits> {
     let provider_id = models_dev_provider_id(preset_id)?;
     let provider = snapshot()?.get(provider_id)?;
-    let entry = provider.models.get(model).or_else(|| {
-        model
-            .rsplit_once('/')
-            .and_then(|(_, bare)| provider.models.get(bare))
-    })?;
+    let normalized = model.to_ascii_lowercase();
+    let entry = provider
+        .models
+        .get(model)
+        .or_else(|| provider.models.get(&normalized))
+        .or_else(|| {
+            normalized
+                .rsplit_once('/')
+                .and_then(|(_, bare)| provider.models.get(bare))
+        })?;
     entry.limit.clone()
 }
 
@@ -130,6 +135,7 @@ mod tests {
             context_window_for("qwen", "qwen-plus")
         );
         assert!(context_window_for("qwen", "qwen-plus").is_some());
+        assert!(context_window_for("qwen-code", "Qwen3.8-Max").is_some());
         assert!(context_window_for("gemini", "gemini-3.6-flash").is_some());
     }
 

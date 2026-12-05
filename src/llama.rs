@@ -60,6 +60,11 @@ pub fn known_models(provider_id: &str) -> Vec<ModelInfo> {
             model("qwen-turbo"),
             model("qwen-coder-plus"),
         ],
+        "qwen-code" => vec![
+            model("Qwen4-Max"),
+            model("Qwen3.8-Max"),
+            model("Qwen3.8-Flash"),
+        ],
         "xai" => vec![model("grok-4.5"), model("grok-4"), model("grok-3")],
         "mistral" => vec![
             model("mistral-medium-latest"),
@@ -216,6 +221,31 @@ impl LlamaClient {
         }
         if cfg.provider_id == "anthropic-account" {
             return Ok(known_models("anthropic-account"));
+        }
+        if cfg.provider_id == "qwen-code" {
+            let discovered = match tokio::time::timeout(
+                Duration::from_secs(20),
+                crate::provider::list_qwen_models(),
+            )
+            .await
+            {
+                Ok(Ok(models)) if !models.is_empty() => Some(models),
+                Ok(Ok(_)) => {
+                    tracing::warn!("Qwen Code returned no subscription models");
+                    None
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "Qwen Code model discovery failed; using fallback");
+                    None
+                }
+                Err(_) => {
+                    tracing::warn!("Qwen Code model discovery timed out; using fallback");
+                    None
+                }
+            };
+            return Ok(discovered
+                .map(|models| models.into_iter().map(|id| model(&id)).collect())
+                .unwrap_or_else(|| known_models("qwen-code")));
         }
         if cfg.provider_protocol == "anthropic" {
             return Ok(known_models("anthropic"));

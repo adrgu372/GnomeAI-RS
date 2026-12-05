@@ -30,6 +30,7 @@ pub enum WireProtocol {
     Anthropic,
     CodexAppServer,
     ClaudeCli,
+    QwenCli,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +118,15 @@ pub const PROVIDERS: &[ProviderPreset] = &[
         base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         default_model: "qwen-plus",
         description: "Alibaba Cloud international endpoint",
+    },
+    ProviderPreset {
+        id: "qwen-code",
+        name: "Qwen Code Subscription",
+        auth: AuthKind::Account,
+        protocol: WireProtocol::QwenCli,
+        base_url: "",
+        default_model: "Qwen4-Max",
+        description: "official `qwen` CLI login; subscription-backed",
     },
     ProviderPreset {
         id: "xai",
@@ -315,6 +325,7 @@ impl ProviderSelection {
             Some(WireProtocol::Anthropic) => "anthropic",
             Some(WireProtocol::CodexAppServer) => "codex",
             Some(WireProtocol::ClaudeCli) => "claude-cli",
+            Some(WireProtocol::QwenCli) => "qwen-cli",
             Some(WireProtocol::OpenAi) | None => "openai",
         }
     }
@@ -408,7 +419,7 @@ pub fn build_provider(
     if cfg!(target_os = "android")
         && matches!(
             selected.protocol,
-            WireProtocol::CodexAppServer | WireProtocol::ClaudeCli
+            WireProtocol::CodexAppServer | WireProtocol::ClaudeCli | WireProtocol::QwenCli
         )
     {
         anyhow::bail!(
@@ -442,6 +453,12 @@ pub fn build_provider(
         WireProtocol::ClaudeCli => Arc::new(CliProvider::new(
             selected.name,
             CliFlavor::Claude,
+            workspace,
+            sandbox,
+        )),
+        WireProtocol::QwenCli => Arc::new(CliProvider::new(
+            selected.name,
+            CliFlavor::Qwen,
             workspace,
             sandbox,
         )),
@@ -494,6 +511,15 @@ mod tests {
             Some("https://api.z.ai/api/coding/paas/v4")
         );
         assert_eq!(selected.model, "glm-5.3-flash");
+    }
+
+    #[test]
+    fn qwen_code_uses_the_authenticated_cli_and_subscription_default() {
+        let selected = ProviderSelection::from_choice("qwen-code", None, None).unwrap();
+
+        assert_eq!(selected.protocol_name(), "qwen-cli");
+        assert_eq!(selected.resolved_base_url(), None);
+        assert_eq!(selected.model, "Qwen4-Max");
     }
 
     #[test]
