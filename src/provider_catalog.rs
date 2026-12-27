@@ -161,7 +161,7 @@ pub const PROVIDERS: &[ProviderPreset] = &[
         auth: AuthKind::ApiKey,
         protocol: WireProtocol::OpenAi,
         base_url: "https://api.greenpt.ai/v1",
-        default_model: "glm-5.3-flash",
+        default_model: "deepseek-v4.1-flash-1214",
         description: "GreenPT EU inference API",
     },
     ProviderPreset {
@@ -520,7 +520,7 @@ mod tests {
             selected.resolved_base_url(),
             Some("https://api.greenpt.ai/v1")
         );
-        assert_eq!(selected.model, "glm-5.3-flash");
+        assert_eq!(selected.model, "deepseek-v4.1-flash-1214");
     }
 
     #[test]
