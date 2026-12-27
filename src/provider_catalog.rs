@@ -156,6 +156,15 @@ pub const PROVIDERS: &[ProviderPreset] = &[
         description: "Gemini OpenAI-compatible API",
     },
     ProviderPreset {
+        id: "greenpt",
+        name: "GreenPT",
+        auth: AuthKind::ApiKey,
+        protocol: WireProtocol::OpenAi,
+        base_url: "https://api.greenpt.ai/v1",
+        default_model: "deepseek-v4.1-flash-1214",
+        description: "GreenPT EU inference API",
+    },
+    ProviderPreset {
         id: "groq",
         name: "Groq",
         auth: AuthKind::ApiKey,
@@ -498,6 +507,20 @@ mod tests {
             ProviderSelection::from_choice("custom", None, Some("http://localhost:8080/v1".into()))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn greenpt_requires_a_key_and_uses_the_eu_endpoint() {
+        assert!(ProviderSelection::from_choice("greenpt", None, None).is_err());
+        let selected =
+            ProviderSelection::from_choice("greenpt", Some("test-key".into()), None).unwrap();
+
+        assert_eq!(selected.protocol_name(), "openai");
+        assert_eq!(
+            selected.resolved_base_url(),
+            Some("https://api.greenpt.ai/v1")
+        );
+        assert_eq!(selected.model, "deepseek-v4.1-flash-1214");
     }
 
     #[test]
