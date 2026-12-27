@@ -355,7 +355,7 @@ The built-in catalog includes:
 - Anthropic API and Anthropic account (Claude Code);
 - Qwen Code subscription through the official `qwen` CLI;
 - Z.ai Coding Plan, DeepSeek, Moonshot/Kimi, Qwen API, xAI/Grok, Mistral and Gemini;
-- Groq, OpenRouter, Together, Fireworks and Perplexity;
+- GreenPT, Groq, OpenRouter, Together, Fireworks and Perplexity;
 - Cerebras, NVIDIA NIM, SambaNova and Cohere;
 - custom/local OpenAI-compatible endpoints.
 
